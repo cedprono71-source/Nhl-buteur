@@ -1531,7 +1531,8 @@ def manifest():
         "start_url": "/", "display": "standalone",
         "background_color": "#0b1220", "theme_color": "#0b1220",
         "icons": [{"src": "/icone-512.png", "sizes": "512x512", "type": "image/png"}]})
-
+from ahl import router as ahl_router
+app.include_router(ahl_router)
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=PORT)
