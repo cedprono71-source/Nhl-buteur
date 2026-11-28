@@ -230,13 +230,13 @@ input{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1p
 button{padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:15px;font-weight:700}
 #hb{width:100%;margin-bottom:10px}#filters{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}button.on{background:#087cff;color:#fff}
 #sum{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;line-height:1.8}.date{font-size:12px;opacity:.7;margin-top:12px}
-#msg{text-align:center;padding:20px}#stats{font-size:14px;line-height:1.6;text-align:center}
+#msg{text-align:center;padding:20px}
 </style></head><body><main>
 <nav><a href="/">🏒 NHL</a><a class="on" href="/ahl">🥅 AHL</a></nav>
 <button type="button" id="hb">📜 Historique</button>
 <input type="date" id="d" aria-label="Date">
 <div id="hist" hidden><div id="sum"></div><div id="filters"></div><div id="hlist"></div></div>
-<div id="msg"></div><div id="stats"></div><div id="list"></div>
+<div id="msg"></div><div id="list"></div>
 </main>
 <script>
 try{if(localStorage.getItem("nhl-theme")==="light")document.documentElement.className="light";}catch(e){}
@@ -251,21 +251,15 @@ function card(m){
  const info=p?`Favori : <b>${esc((p.pick_home?m.home:m.away).name)}</b> (${p.win_pct} %) ${mark(p.winner_hit)}<br>Buts : <b>${p.pick_over?"Plus":"Moins"} de 5,5</b> (${p.over_pct} %) ${mark(p.over_hit)}`:"Pas assez de matchs pour un pronostic";
  return `<div class="m"><div class="row">${team(m.home)}<div class="s">${esc(m.state)}</div>${team(m.away)}</div><div class="p">${info}</div></div>`;
 }
-function showStats(s){
- if(!s||!s.n){$("stats").innerHTML="";return;}
- const over=s.overs*2>=s.n;
- $("stats").innerHTML=`<b>📈 Test sur la saison (${s.n} matchs)</b><br>Vainqueur : ${rate(s.winner,s.n)}<br><small>Toujours choisir le domicile : ${rate(s.home_wins,s.n)}</small><br>Plus/moins 5,5 : ${rate(s.over,s.n)}<br><small>Toujours « ${over?"Plus":"Moins"} » (connu après coup) : ${rate(over?s.overs:s.n-s.overs,s.n)}</small><br><small>Pronostics recalculés avec les seuls matchs antérieurs, non enregistrés en direct.</small>`;
-}
 async function load(){
  const id=++latest;
- $("list").innerHTML="";$("stats").innerHTML="";$("msg").textContent="Chargement…";
+ $("list").innerHTML="";$("msg").textContent="Chargement…";
  try{
   const r=await fetch("/api/matches/ahl?date="+encodeURIComponent($("d").value));
   const data=await r.json();
   if(id!==latest)return;
   if(!r.ok)throw new Error(data.detail||"Erreur "+r.status);
-  $("msg").textContent=data.matches.length?data.matches.length+" match(s) • heure de Paris":"Aucun match AHL trouvé à cette date.";
-  showStats(data.stats);
+  $("msg").textContent=data.matches.length?"":"Aucun match AHL trouvé à cette date.";
   $("list").innerHTML=data.matches.map(card).join("");
  }catch(e){if(id===latest)$("msg").textContent=e.message;}
 }
@@ -292,7 +286,7 @@ function drawHistory(){
 $("hb").onclick=async()=>{
  histOpen=!histOpen;
  $("hb").textContent=histOpen?"⬅️ Retour aux matchs":"📜 Historique";
- ["d","msg","stats","list"].forEach(i=>$(i).hidden=histOpen);
+ ["d","msg","list"].forEach(i=>$(i).hidden=histOpen);
  $("hist").hidden=!histOpen;
  if(!histOpen)return;
  $("sum").textContent="Chargement…";$("filters").innerHTML="";$("hlist").innerHTML="";
