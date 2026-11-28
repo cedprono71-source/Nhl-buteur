@@ -1,5 +1,6 @@
-# Onglet AHL - étape 1 : matchs et scores (aucun lien avec la base NHL)
+# Onglet AHL - étape 2 : matchs, scores, favori et plus/moins 5,5 (sans base de données)
 import os
+import math
 import time
 import logging
 from datetime import datetime
@@ -31,7 +32,7 @@ def fetch_scorebar(back, ahead):
             r = requests.get(URL, timeout=10, params={
                 "feed": "modulekit", "view": "scorebar", "client_code": "ahl",
                 "key": key, "fmt": "json", "lang": "en",
-                "numberofdaysback": back, "numberofdaysahead": ahead, "limit": 1000})
+                "numberofdaysback": back, "numberofdaysahead": ahead, "limit": 2000})
             r.raise_for_status()
             games = r.json()["SiteKit"]["Scorebar"]
             if not isinstance(games, list):
@@ -75,19 +76,119 @@ def convert(game, date):
             "home": team("Home"), "away": team("Visitor")}
 
 
+PRIOR_GAMES = 8   # régression vers la moyenne : limite l'effet des petits échantillons
+MIN_GAMES = 5     # pas de pronostic si une équipe a joué moins de matchs
+
+
+def start_of(game):
+    try:
+        d = datetime.fromisoformat(game["GameDateISO8601"].replace("Z", "+00:00"))
+        return d if d.tzinfo else None
+    except (KeyError, ValueError, AttributeError):
+        return None
+
+
+def predict(home, away, teams, total_goals, total_games):
+    """teams : {id: [matchs, buts pour, buts contre]}, uniquement des matchs antérieurs."""
+    h, a = teams.get(home), teams.get(away)
+    if not h or not a or h[0] < MIN_GAMES or a[0] < MIN_GAMES or total_goals <= 0:
+        return None
+    avg = total_goals / (2 * total_games)   # buts moyens par équipe et par match
+
+    def strength(goals, games):
+        return (goals + PRIOR_GAMES * avg) / (games + PRIOR_GAMES) / avg
+
+    xg_home = avg * strength(h[1], h[0]) * strength(a[2], a[0]) * 1.04
+    xg_away = avg * strength(a[1], a[0]) * strength(h[2], h[0]) * 0.96
+
+    def pmf(mu):
+        return [math.exp(-mu) * mu ** k / math.factorial(k) for k in range(16)]
+
+    win = draw = over = total = 0.0
+    for i, p in enumerate(pmf(xg_home)):
+        for j, q in enumerate(pmf(xg_away)):
+            prob = p * q
+            total += prob
+            if i > j:
+                win += prob
+            elif i == j:
+                draw += prob
+            if i + j >= 6:
+                over += prob
+    home_pct = (win + draw / 2) / total * 100
+    over_pct = over / total * 100
+    return {"pick_home": home_pct >= 50, "win_pct": round(max(home_pct, 100 - home_pct), 1),
+            "pick_over": over_pct >= 50, "over_pct": round(max(over_pct, 100 - over_pct), 1)}
+
+
+def replay(games):
+    """Rejoue la saison dans l'ordre : chaque pronostic n'utilise que les matchs
+    commencés au moins 6 h avant. Renvoie ({id: pronostic}, bilan)."""
+    unique = {g.get("ID"): g for g in games if start_of(g)}
+    ordered = sorted(unique.values(), key=start_of)
+    finished = [g for g in ordered if str(g.get("GameStatus")) == "4"]
+    teams, preds = {}, {}
+    goals = count = done = 0
+    stats = {"n": 0, "winner": 0, "over": 0, "home_wins": 0, "overs": 0}
+    for g in ordered:
+        limit = start_of(g).timestamp() - 6 * 3600
+        while done < len(finished) and start_of(finished[done]).timestamp() <= limit:
+            f = finished[done]
+            done += 1
+            try:
+                hg, ag = int(f["HomeGoals"]), int(f["VisitorGoals"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            for team, gf, ga in ((f.get("HomeID"), hg, ag), (f.get("VisitorID"), ag, hg)):
+                row = teams.setdefault(team, [0, 0, 0])
+                row[0] += 1
+                row[1] += gf
+                row[2] += ga
+            goals += hg + ag
+            count += 1
+        if not g.get("HomeID") or not g.get("VisitorID"):
+            continue
+        p = predict(g["HomeID"], g["VisitorID"], teams, goals, count)
+        if not p:
+            continue
+        preds[g.get("ID")] = p
+        if str(g.get("GameStatus")) == "4":
+            try:
+                hg, ag = int(g["HomeGoals"]), int(g["VisitorGoals"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            p["winner_hit"] = p["pick_home"] == (hg > ag)
+            p["over_hit"] = p["pick_over"] == (hg + ag >= 6)
+            stats["n"] += 1
+            stats["winner"] += p["winner_hit"]
+            stats["over"] += p["over_hit"]
+            stats["home_wins"] += hg > ag
+            stats["overs"] += hg + ag >= 6
+    return preds, stats
+
+
 @router.get("/api/matches/ahl")
 def ahl_matches(date: str):
     try:
         wanted = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Date invalide.")
-    diff = (wanted - datetime.now(PARIS).date()).days
-    if abs(diff) > 60:
-        raise HTTPException(status_code=400, detail="Choisis une date à moins de 60 jours.")
-    games = fetch_scorebar(max(0, -diff) + 2, max(0, diff) + 2)
-    matches = [m for m in (convert(g, date) for g in games) if m]
+    today = datetime.now(PARIS).date()
+    # début de saison : 1er octobre (les matchs de préparation sont ainsi écartés)
+    season = datetime(today.year if today.month >= 9 else today.year - 1, 10, 1).date()
+    diff = (wanted - today).days
+    if wanted < season or diff > 60:
+        raise HTTPException(status_code=400, detail="Date hors saison ou trop éloignée.")
+    games = fetch_scorebar(max(0, (today - season).days), max(0, diff) + 2)
+    preds, stats = replay(games)
+    matches = []
+    for g in {g.get("ID"): g for g in games}.values():
+        m = convert(g, date)
+        if m:
+            m["prediction"] = preds.get(g.get("ID"))
+            matches.append(m)
     matches.sort(key=lambda m: m["start"])
-    return {"date": date, "matches": matches}
+    return {"date": date, "matches": matches, "stats": stats}
 
 
 PAGE = """<!doctype html>
@@ -103,14 +204,14 @@ nav{display:flex;gap:8px;margin-bottom:12px}
 nav a{flex:1;text-align:center;padding:12px;border-radius:12px;border:1px solid var(--line);color:var(--txt);text-decoration:none;font-weight:700}
 nav a.on{background:#087cff;color:#fff}
 input{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:16px}
-.m{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 8px;margin-top:10px;text-align:center}
+.row{display:flex;align-items:center;gap:8px}.p{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;font-size:14px;line-height:1.7}.m{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 8px;margin-top:10px;text-align:center}
 .t{flex:1;font-weight:700;font-size:14px}.t img{display:block;width:56px;height:56px;object-fit:contain;margin:0 auto 6px}
 .s{font-weight:700;font-size:13px}
-#msg{text-align:center;padding:20px}
+#msg{text-align:center;padding:20px}#stats{font-size:14px;line-height:1.6;text-align:center}
 </style></head><body><main>
 <nav><a href="/">🏒 NHL</a><a class="on" href="/ahl">🥅 AHL</a></nav>
 <input type="date" id="d" aria-label="Date">
-<div id="msg"></div><div id="list"></div>
+<div id="msg"></div><div id="stats"></div><div id="list"></div>
 </main>
 <script>
 try{if(localStorage.getItem("nhl-theme")==="light")document.documentElement.className="light";}catch(e){}
@@ -118,16 +219,29 @@ const $=id=>document.getElementById(id);
 const esc=v=>String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
 const team=t=>`<div class="t">${t.logo?`<img src="${esc(t.logo)}" alt="">`:""}${esc(t.name)}</div>`;
 let latest=0;
+const mark=h=>h===true?"✅":h===false?"❌":"";
+const rate=(a,n)=>(a/n*100).toFixed(1)+" %";
+function card(m){
+ const p=m.prediction;
+ const info=p?`Favori : <b>${esc((p.pick_home?m.home:m.away).name)}</b> (${p.win_pct} %) ${mark(p.winner_hit)}<br>Buts : <b>${p.pick_over?"Plus":"Moins"} de 5,5</b> (${p.over_pct} %) ${mark(p.over_hit)}`:"Pas assez de matchs pour un pronostic";
+ return `<div class="m"><div class="row">${team(m.home)}<div class="s">${esc(m.state)}</div>${team(m.away)}</div><div class="p">${info}</div></div>`;
+}
+function showStats(s){
+ if(!s||!s.n){$("stats").innerHTML="";return;}
+ const over=s.overs*2>=s.n;
+ $("stats").innerHTML=`<b>📈 Test sur la saison (${s.n} matchs)</b><br>Vainqueur : ${rate(s.winner,s.n)}<br><small>Toujours choisir le domicile : ${rate(s.home_wins,s.n)}</small><br>Plus/moins 5,5 : ${rate(s.over,s.n)}<br><small>Toujours « ${over?"Plus":"Moins"} » (connu après coup) : ${rate(over?s.overs:s.n-s.overs,s.n)}</small><br><small>Pronostics recalculés avec les seuls matchs antérieurs, non enregistrés en direct.</small>`;
+}
 async function load(){
  const id=++latest;
- $("list").innerHTML="";$("msg").textContent="Chargement…";
+ $("list").innerHTML="";$("stats").innerHTML="";$("msg").textContent="Chargement…";
  try{
   const r=await fetch("/api/matches/ahl?date="+encodeURIComponent($("d").value));
   const data=await r.json();
   if(id!==latest)return;
   if(!r.ok)throw new Error(data.detail||"Erreur "+r.status);
   $("msg").textContent=data.matches.length?data.matches.length+" match(s) • heure de Paris":"Aucun match AHL trouvé à cette date.";
-  $("list").innerHTML=data.matches.map(m=>`<div class="m">${team(m.home)}<div class="s">${esc(m.state)}</div>${team(m.away)}</div>`).join("");
+  showStats(data.stats);
+  $("list").innerHTML=data.matches.map(card).join("");
  }catch(e){if(id===latest)$("msg").textContent=e.message;}
 }
 $("d").value=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Paris"});
@@ -139,4 +253,3 @@ load();
 @router.get("/ahl", response_class=HTMLResponse)
 def ahl_page():
     return PAGE
-
