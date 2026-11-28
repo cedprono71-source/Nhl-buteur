@@ -191,7 +191,7 @@ def ahl_matches(date: str):
     return {"date": date, "matches": matches, "stats": stats}
 
 
-@router.get("/api/history/ahl")
+@router.get("/api/ahl/history")
 def ahl_history():
     """Historique recalculé : matchs terminés de la saison ayant un pronostic."""
     today = datetime.now(PARIS).date()
@@ -297,7 +297,7 @@ $("hb").onclick=async()=>{
  if(!histOpen)return;
  $("sum").textContent="Chargement…";$("filters").innerHTML="";$("hlist").innerHTML="";
  try{
-  const r=await fetch("/api/history/ahl");
+  const r=await fetch("/api/ahl/history");
   const data=await r.json();
   if(!r.ok)throw new Error(data.detail||"Erreur "+r.status);
   past=data.games;filter="all";shown=30;drawHistory();
