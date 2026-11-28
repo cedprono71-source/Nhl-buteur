@@ -191,6 +191,26 @@ def ahl_matches(date: str):
     return {"date": date, "matches": matches, "stats": stats}
 
 
+@router.get("/api/history/ahl")
+def ahl_history():
+    """Historique recalculé : matchs terminés de la saison ayant un pronostic."""
+    today = datetime.now(PARIS).date()
+    season = datetime(today.year if today.month >= 9 else today.year - 1, 10, 1).date()
+    games = fetch_scorebar(max(0, (today - season).days), 2)
+    preds, _ = replay(games)
+    history = []
+    for g in {g.get("ID"): g for g in games}.values():
+        p = preds.get(g.get("ID"))
+        if not p or "winner_hit" not in p:
+            continue
+        m = convert(g, start_of(g).astimezone(PARIS).strftime("%Y-%m-%d"))
+        if m:
+            m["prediction"] = p
+            history.append(m)
+    history.sort(key=lambda m: datetime.fromisoformat(m["start"]), reverse=True)
+    return {"games": history}
+
+
 PAGE = """<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -207,10 +227,15 @@ input{width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1p
 .row{display:flex;align-items:center;gap:8px}.p{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;font-size:14px;line-height:1.7}.m{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 8px;margin-top:10px;text-align:center}
 .t{flex:1;font-weight:700;font-size:14px}.t img{display:block;width:56px;height:56px;object-fit:contain;margin:0 auto 6px}
 .s{font-weight:700;font-size:13px}
+button{padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:15px;font-weight:700}
+#hb{width:100%;margin-bottom:10px}#filters{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}button.on{background:#087cff;color:#fff}
+#sum{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;line-height:1.8}.date{font-size:12px;opacity:.7;margin-top:12px}
 #msg{text-align:center;padding:20px}#stats{font-size:14px;line-height:1.6;text-align:center}
 </style></head><body><main>
 <nav><a href="/">🏒 NHL</a><a class="on" href="/ahl">🥅 AHL</a></nav>
+<button type="button" id="hb">📜 Historique</button>
 <input type="date" id="d" aria-label="Date">
+<div id="hist" hidden><div id="sum"></div><div id="filters"></div><div id="hlist"></div></div>
 <div id="msg"></div><div id="stats"></div><div id="list"></div>
 </main>
 <script>
@@ -244,6 +269,40 @@ async function load(){
   $("list").innerHTML=data.matches.map(card).join("");
  }catch(e){if(id===latest)$("msg").textContent=e.message;}
 }
+let past=[],filter="all",shown=30,histOpen=false;
+function line(label,rows,key){
+ const n=rows.length,w=rows.filter(m=>m.prediction[key]).length;
+ return `${label} : <b>${n?rate(w,n):"—"}</b> (${w} sur ${n})<br>`;
+}
+function drawHistory(){
+ const level=(lo,hi)=>past.filter(m=>m.prediction.win_pct>=lo&&m.prediction.win_pct<hi);
+ $("sum").innerHTML=line("Vainqueur",past,"winner_hit")+line("Plus/moins 5,5",past,"over_hit")
+  +"<br><b>Vainqueur par niveau de confiance</b><br>"
+  +line("50 à 60 %",level(50,60),"winner_hit")+line("60 à 70 %",level(60,70),"winner_hit")+line("70 % et plus",level(70,101),"winner_hit")
+  +"<small>Historique recalculé avec les matchs antérieurs, non enregistré en direct.</small>";
+ const defs=[["all","Tous"],["won","✅ Gagnés"],["lost","❌ Perdus"]];
+ $("filters").innerHTML=defs.map(([k,l])=>`<button type="button" data-f="${k}" class="${filter===k?"on":""}">${l}</button>`).join("");
+ const rows=past.filter(m=>filter==="all"||m.prediction.winner_hit===(filter==="won"));
+ $("hlist").innerHTML=rows.slice(0,shown).map(m=>`<div class="date">${new Date(m.start).toLocaleDateString("fr-FR",{timeZone:"Europe/Paris"})}</div>${card(m)}`).join("")
+  +(rows.length>shown?'<button type="button" id="more">Voir plus</button>':"")
+  +(rows.length?"":"<p>Aucun match.</p>");
+ $("filters").querySelectorAll("button").forEach(b=>b.onclick=()=>{filter=b.dataset.f;shown=30;drawHistory();});
+ if($("more"))$("more").onclick=()=>{shown+=30;drawHistory();};
+}
+$("hb").onclick=async()=>{
+ histOpen=!histOpen;
+ $("hb").textContent=histOpen?"⬅️ Retour aux matchs":"📜 Historique";
+ ["d","msg","stats","list"].forEach(i=>$(i).hidden=histOpen);
+ $("hist").hidden=!histOpen;
+ if(!histOpen)return;
+ $("sum").textContent="Chargement…";$("filters").innerHTML="";$("hlist").innerHTML="";
+ try{
+  const r=await fetch("/api/history/ahl");
+  const data=await r.json();
+  if(!r.ok)throw new Error(data.detail||"Erreur "+r.status);
+  past=data.games;filter="all";shown=30;drawHistory();
+ }catch(e){$("sum").textContent=e.message;}
+};
 $("d").value=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Paris"});
 $("d").addEventListener("change",load);
 load();
