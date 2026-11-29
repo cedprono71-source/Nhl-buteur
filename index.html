@@ -305,25 +305,19 @@ html[data-theme=light] #history-list summary {color:#0a6fe0!important}
 
 <body class="bg-slate-100 text-slate-900 min-h-screen font-sans">
 
-<header class="border-b py-3 px-3 sm:px-6 sticky top-0 z-40">
-<div class="max-w-4xl mx-auto flex items-center justify-between gap-2">
-<h1 class="text-lg sm:text-xl font-extrabold tracking-wide leading-tight min-w-0">
-🏒 <span class="text-white">NHL<span class="hidden sm:inline"> GoalScorer Analytics</span></span>
-<span class="hidden sm:inline text-xs text-slate-400">39.73 • MODE SÉCURITÉ</span>
-</h1>
-<div class="flex items-center gap-1.5 shrink-0">
-<label for="date-picker" class="sr-only">Date</label>
-<input type="date" id="date-picker" class="px-2 py-2 rounded-lg border text-sm">
-<button id="refresh-btn" aria-label="Actualiser" class="w-10 h-10 rounded-lg text-lg font-bold">⟳</button>
-<button id="history-btn" aria-label="Historique" class="w-10 h-10 rounded-lg text-lg border">📜</button>
-<button id="theme-btn" aria-label="Changer de mode" class="w-10 h-10 rounded-lg text-lg border">☀️</button>
-</div>
-</div>
-</header>
-<nav class="max-w-4xl mx-auto px-3 pt-3 flex gap-2">
-<a href="/" class="flex-1 text-center py-3 rounded-xl font-bold" style="background:#087cff;color:#fff">🏒 NHL</a>
-<a href="/ahl" class="flex-1 text-center py-3 rounded-xl font-bold" style="background:#102440;color:#fff">🥅 AHL</a>
+<div class="max-w-4xl mx-auto px-3 pt-3 space-y-3">
+<nav class="flex gap-2">
+<a href="/" class="flex-1 text-center py-3 rounded-xl font-bold border" style="background:#087cff;color:#fff;border-color:#1764a5">🏒 NHL</a>
+<a href="/ahl" class="flex-1 text-center py-3 rounded-xl font-bold border" style="background:#102440;color:#fff;border-color:#1764a5">🥅 AHL</a>
 </nav>
+<button id="history-btn" class="w-full py-3 rounded-xl font-bold border">📜 Historique</button>
+<div class="flex gap-2">
+<input type="date" id="date-picker" aria-label="Date" class="flex-1 min-w-0 px-3 py-3 rounded-xl border">
+<button id="refresh-btn" aria-label="Actualiser" class="w-12 rounded-xl text-lg font-bold">⟳</button>
+<button id="theme-btn" aria-label="Changer de mode" class="w-12 rounded-xl text-lg border">☀️</button>
+</div>
+</div>
+
 <main class="max-w-4xl mx-auto p-4 sm:p-6">
 <div id="api-status" class="mb-4 text-xs text-center">Connexion à l'API…</div>
 <div id="loading" class="text-center py-12 font-medium">Chargement des matchs NHL…</div>
@@ -611,7 +605,7 @@ async function loadNhlMatches(date) {
    data.matches.forEach(renderMatchCard);
   }
 
-  setStatus(`${data.matches?.length??0} match(s) trouvé(s) • Fuseau Europe/Paris`);
+  setStatus("");
  } catch(err) {
   if(err.name==="AbortError")return;
   $("loading").classList.add("hidden");
