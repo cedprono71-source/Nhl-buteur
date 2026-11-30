@@ -108,6 +108,39 @@ def khl_test():
         return {"ok": False, "error": type(exc).__name__}
 
 
+@router.get("/api/khl/debug")
+def khl_debug():
+    """Diagnostic : que renvoie le flux, et que garde l'application ?"""
+    today = datetime.now(PARIS).date()
+
+    def stamp(d):
+        return int(datetime(d.year, d.month, d.day, tzinfo=PARIS).timestamp())
+
+    def look(start, end):
+        try:
+            data = fetch_page(start, end, 1)
+            sample = []
+            for item in data[:4]:
+                e = item.get("event", item)
+                ms = e.get("start_at")
+                sample.append([datetime.fromtimestamp(ms / 1000, PARIS).strftime("%d/%m/%Y %H:%M") if ms else None,
+                               e.get("type_id"), e.get("game_state_key"), e.get("score"), e.get("name")])
+            return {"count": len(data), "sample": sample}
+        except Exception as exc:
+            return {"error": type(exc).__name__}
+
+    out = {"today": look(stamp(today), stamp(today + timedelta(days=1))),
+           "season": look(stamp(season_start()), stamp(today + timedelta(days=1)))}
+    try:
+        games = fetch_games(today)
+        dates = sorted(g["GameDateISO8601"][:10] for g in games)
+        out["kept"] = {"count": len(games), "finished": sum(g["GameStatus"] == "4" for g in games),
+                       "first": dates[0] if dates else None, "last": dates[-1] if dates else None}
+    except HTTPException as exc:
+        out["kept"] = {"error": exc.detail}
+    return out
+
+
 def convert(game, date):
     """Renvoie le match s'il tombe à la date demandée (heure de Paris), sinon None."""
     start = start_of(game)
@@ -354,4 +387,3 @@ load();
 @router.get("/khl", response_class=HTMLResponse)
 def khl_page():
     return PAGE
-
