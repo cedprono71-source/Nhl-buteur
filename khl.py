@@ -60,7 +60,7 @@ def fetch_games(last_day):
     start = int(datetime(first.year, first.month, first.day, tzinfo=PARIS).timestamp())
     stop = last_day + timedelta(days=1)
     end = int(datetime(stop.year, stop.month, stop.day, tzinfo=PARIS).timestamp())
-    games = {}
+    games, seen = {}, set()
     try:
         with ThreadPoolExecutor(max_workers=6) as pool:
             for first_page in range(1, MAX_PAGES + 1, 6):
@@ -69,14 +69,15 @@ def fetch_games(last_day):
                 new = 0
                 for data in pages:
                     for item in data:
+                        # le type_id change quand un match est terminé (24 avant, 18 après) :
+                        # on ne filtre donc pas dessus
                         e = item.get("event", item)
+                        new += e.get("id") not in seen
+                        seen.add(e.get("id"))
                         try:
-                            if e.get("type_id", 24) != 24:
-                                continue
                             g = adapt(e)
                         except (KeyError, TypeError, ValueError, AttributeError):
                             continue
-                        new += g["ID"] not in games
                         games[g["ID"]] = g
                 if not new or not all(pages):
                     break
