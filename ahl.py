@@ -232,7 +232,7 @@ button{padding:11px;border-radius:12px;border:1px solid var(--line);background:v
 #sum{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;line-height:1.8}.date{font-size:12px;opacity:.7;margin-top:12px}
 #msg{text-align:center;padding:20px}
 </style></head><body><main>
-<nav><a href="/">🏒 NHL</a><a class="on" href="/ahl">🥅 AHL</a></nav>
+<nav><a href="/">🏒 NHL</a><a class="on" href="/ahl">🥅 AHL</a><a href="/khl">🏒 KHL</a></nav>
 <button type="button" id="hb">📜 Historique</button>
 <input type="date" id="d" aria-label="Date">
 <div id="hist" hidden><div id="sum"></div><div id="filters"></div><div id="hlist"></div></div>
