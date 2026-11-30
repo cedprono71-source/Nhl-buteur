@@ -163,6 +163,10 @@ def convert(game, date):
 
 
 PRIOR_GAMES = 8   # régression vers la moyenne : limite l'effet des petits échantillons
+# Elo (en test, historique seulement). Réglages fixés le 30/11/2026 : ne pas les
+# retoucher pour obtenir un meilleur score, sinon la comparaison ne vaut plus rien.
+ELO_START, ELO_K, ELO_HOME = 1500, 8, 35
+ELO_NEW_FROM = "2026-12-01"   # nouveaux matchs, joués après le choix des réglages
 MIN_GAMES = 5     # pas de pronostic si une équipe a joué moins de matchs
 
 
@@ -207,13 +211,18 @@ def predict(home, away, teams, total_goals, total_games):
             "pick_over": over_pct >= 50, "over_pct": round(max(over_pct, 100 - over_pct), 1)}
 
 
+def elo_expected(home_rating, away_rating):
+    """Chance de victoire à domicile selon l'Elo (entre 0 et 1)."""
+    return 1 / (1 + 10 ** ((away_rating - home_rating - ELO_HOME) / 400))
+
+
 def replay(games):
     """Rejoue la saison dans l'ordre : chaque pronostic n'utilise que les matchs
     commencés au moins 6 h avant. Renvoie ({id: pronostic}, bilan)."""
     unique = {g.get("ID"): g for g in games if start_of(g)}
     ordered = sorted(unique.values(), key=start_of)
     finished = [g for g in ordered if str(g.get("GameStatus")) == "4"]
-    teams, preds = {}, {}
+    teams, preds, ratings = {}, {}, {}
     goals = count = done = 0
     stats = {"n": 0, "winner": 0, "over": 0, "home_wins": 0, "overs": 0}
     for g in ordered:
@@ -232,18 +241,28 @@ def replay(games):
                 row[2] += ga
             goals += hg + ag
             count += 1
+            home, away = f.get("HomeID"), f.get("VisitorID")
+            rh, ra = ratings.get(home, ELO_START), ratings.get(away, ELO_START)
+            change = ELO_K * ((hg > ag) - elo_expected(rh, ra))
+            ratings[home], ratings[away] = rh + change, ra - change
         if not g.get("HomeID") or not g.get("VisitorID"):
             continue
         p = predict(g["HomeID"], g["VisitorID"], teams, goals, count)
         if not p:
             continue
         preds[g.get("ID")] = p
+        elo_home = elo_expected(ratings.get(g["HomeID"], ELO_START),
+                                ratings.get(g["VisitorID"], ELO_START)) >= 0.5
         if str(g.get("GameStatus")) == "4":
             try:
                 hg, ag = int(g["HomeGoals"]), int(g["VisitorGoals"])
             except (KeyError, ValueError, TypeError):
                 continue
             p["winner_hit"] = p["pick_home"] == (hg > ag)
+            p["elo_hit"] = elo_home == (hg > ag)
+            p["home_hit"] = hg > ag
+            p["differ"] = elo_home != p["pick_home"]
+            p["new"] = start_of(g).astimezone(PARIS).strftime("%Y-%m-%d") >= ELO_NEW_FROM
             p["over_hit"] = p["pick_over"] == (hg + ag >= OVER)
             stats["n"] += 1
             stats["winner"] += p["winner_hit"]
@@ -349,10 +368,16 @@ function line(label,rows,key){
  const n=rows.length,w=rows.filter(m=>m.prediction[key]).length;
  return `${label} : <b>${n?rate(w,n):"—"}</b> (${w} sur ${n})<br>`;
 }
+function compare(title,rows){
+ return `<br><b>${title}</b><br>`+line("Calcul actuel",rows,"winner_hit")+line("Elo (en test)",rows,"elo_hit")+line("Toujours domicile",rows,"home_hit");
+}
 function drawHistory(){
  const level=(lo,hi)=>past.filter(m=>m.prediction.win_pct>=lo&&m.prediction.win_pct<hi);
  $("sum").innerHTML=line("Vainqueur",past,"winner_hit")+line("Plus/moins 4,5",past,"over_hit")
   +line("Repère : toujours « Plus »",past.map(m=>({prediction:{h:m.prediction.over_hit===m.prediction.pick_over}})),"h")
+  +compare("Comparaison vainqueur (tous)",past)
+  +compare("Nouveaux matchs depuis le 01/12/2026",past.filter(m=>m.prediction.new))
+  +compare("Quand l’Elo et le calcul actuel ne sont pas d’accord",past.filter(m=>m.prediction.differ))
   +"<br><b>Vainqueur par niveau de confiance</b><br>"
   +line("50 à 60 %",level(50,60),"winner_hit")+line("60 à 70 %",level(60,70),"winner_hit")+line("70 % et plus",level(70,101),"winner_hit")
   +"<small>Historique recalculé avec les matchs antérieurs, non enregistré en direct.</small>";
