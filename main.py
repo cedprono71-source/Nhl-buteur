@@ -1536,3 +1536,6 @@ app.include_router(ahl_router)
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=PORT)
+
+from khl import router as khl_router
+app.include_router(khl_router)
