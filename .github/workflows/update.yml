@@ -2,7 +2,7 @@ name: Mise a jour NHL
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/30 17-23,0-5 * * *"
   workflow_dispatch:
 
 jobs:
