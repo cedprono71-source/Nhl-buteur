@@ -22,12 +22,14 @@ from pydantic import BaseModel, Field
 from scipy.stats import nbinom, poisson
 
 # ============================================================
-# NHL GOALSCORER ANALYTICS - VERSION 39.73
+# NHL GOALSCORER ANALYTICS - VERSION 39.74
 # Adapté pour Vercel : plus de boucle de fond au démarrage.
 # Les mises à jour automatiques passent par GitHub Actions.
+# v39.74 : gardien probable (back-to-back), xG ramenés vers la moyenne,
+#          forme récente d'équipe moins pesante.
 # ============================================================
 
-VERSION = "39.73"
+VERSION = "39.74"
 DB_FILE = os.getenv("DB_FILE", "nhl_history.db")
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()   # si défini : PostgreSQL externe (ex. Neon), sinon SQLite local
 USE_PG = bool(DATABASE_URL)
@@ -42,10 +44,13 @@ DEDUPE_WINDOW_HOURS = 20    # deux prédictions de la même affiche dans cette f
 LEAGUE_SH_PCT = 0.105   # % de réussite moyen des tirs (régression vers la moyenne)
 SH_PRIOR_SHOTS = 60      # poids de la moyenne ligue, en tirs
 TOI_FACTOR_RANGE = (0.90, 1.10)
-TEAM_FORM_WEIGHT = 0.35     # poids de la forme des 10 derniers matchs dans les buts attendus
+TEAM_FORM_WEIGHT = 0.20     # poids de la forme des 10 derniers matchs dans les buts attendus (0.35 avant v39.74)
 TEAM_FORM_MIN_GAMES = 5     # nb minimum de matchs récents pour utiliser la forme
 OWN_B2B_FACTOR = 0.95       # équipe en back-to-back : moins de buts marqués
 OPP_B2B_FACTOR = 1.03       # adversaire en back-to-back : un peu plus de buts pour nous
+BACKUP_B2B_WEIGHT = 0.60    # en back-to-back : poids du gardien remplaçant dans le GAA attendu
+LEAGUE_AVG_GOALS = 3.0      # buts moyens par équipe et par match
+XG_SHRINK = 0.75            # xG ramenés vers la moyenne ligue (1.0 = aucun effet)
 GOALS_DISPERSION = 30       # loi binomiale négative : variance = mu + mu^2/30 (Poisson = infini)
 ELO_START = 1500
 ELO_K = 6                   # vitesse d'apprentissage par match
@@ -418,6 +423,31 @@ PLAYED_STATES = ("FINAL", "OFF")
 def fetch_team_schedule(abbr):
     return cached_get(f"sched_{abbr}", lambda: nhl_get(f"club-schedule-season/{abbr}/now"), 900)
 
+def likely_goalie_gaa(stats):
+    """GAA du gardien probable.
+
+    Titulaire = gardien avec le plus de matchs joués. Si l'équipe est en back-to-back,
+    on suppose que le remplaçant a de bonnes chances de jouer (BACKUP_B2B_WEIGHT).
+    C'est une estimation : le titulaire confirmé (ex. Daily Faceoff) reste plus fiable.
+    """
+    if not stats:
+        return None
+    goalies = sorted(
+        (g for g in stats.get("goalies", []) or [] if g.get("goalsAgainstAvg") is not None
+         and int(g.get("gamesPlayed", 0) or 0) > 0),
+        key=lambda g: int(g.get("gamesPlayed", 0) or 0), reverse=True
+    )
+    if not goalies:
+        return stats.get("average_goalie_gaa")
+    try:
+        starter = float(goalies[0]["goalsAgainstAvg"])
+        if stats.get("b2b") and len(goalies) > 1:
+            backup = float(goalies[1]["goalsAgainstAvg"])
+            return round(BACKUP_B2B_WEIGHT * backup + (1 - BACKUP_B2B_WEIGHT) * starter, 3)
+        return round(starter, 3)
+    except (TypeError, ValueError):
+        return stats.get("average_goalie_gaa")
+
 def add_team_context(stats, abbr, game_date=None):
     """Ajoute à `stats` : jours de repos, back-to-back, forme sur les 10 derniers matchs.
 
@@ -459,11 +489,15 @@ def add_team_context(stats, abbr, game_date=None):
     stats["recent_games"] = n
     stats["recent_gf"] = round(gf / n, 2)
     stats["recent_ga"] = round(ga / n, 2)
-    base = stats.get("average_goalie_gaa")
+    base = likely_goalie_gaa(stats)   # gardien probable (tient compte du back-to-back)
+    if base is None:
+        base = stats.get("average_goalie_gaa")
     if n >= TEAM_FORM_MIN_GAMES:
         stats["effective_gaa"] = round(
             (1 - TEAM_FORM_WEIGHT) * base + TEAM_FORM_WEIGHT * stats["recent_ga"], 3
         ) if base is not None else stats["recent_ga"]
+    elif base is not None:
+        stats["effective_gaa"] = base
     return stats
 
 def situational_factor(own_stats, opp_stats):
@@ -797,7 +831,11 @@ def calculate_team_expectation(team_stats, opponent_stats, home=False):
     defensive_factor = clamp(goalie_gaa / 3.0, 0.75, 1.25) if goalie_gaa is not None else 1.0
     home_factor = 1.04 if home else 0.96
     situation = situational_factor(team_stats, opponent_stats)
-    return round(clamp(attack * defensive_factor * home_factor * situation, 1.5, 5.5), 2)
+    xg = attack * defensive_factor * home_factor * situation
+    # Attaque x défense adverse s'additionne des deux côtés : on ramène vers la moyenne ligue
+    # pour éviter les probabilités de victoire trop extrêmes.
+    xg = LEAGUE_AVG_GOALS + XG_SHRINK * (xg - LEAGUE_AVG_GOALS)
+    return round(clamp(xg, 1.5, 5.5), 2)
 
 # ---------------------- PREDICTION --------------------------
 
@@ -912,7 +950,7 @@ def build_match_prediction(req):
         "goalie_adjustment": {
             "home_attack_factor": round(home_factor * goalie_adjustment(away_stats), 3),
             "away_attack_factor": round(away_factor * goalie_adjustment(home_stats), 3),
-            "note": "Facteur défensif (GAA adverse) combiné à un ajustement modéré du % d'arrêts."
+            "note": "Facteur défensif (GAA du gardien probable) combiné à un ajustement modéré du % d'arrêts."
         },
         "value_analysis": {
             "home_win": calculate_value(model["home_win_pct_value"], req.home_market_odds),
@@ -1531,11 +1569,15 @@ def manifest():
         "start_url": "/", "display": "standalone",
         "background_color": "#0b1220", "theme_color": "#0b1220",
         "icons": [{"src": "/icone-512.png", "sizes": "512x512", "type": "image/png"}]})
+
+# ---------------------- AUTRES LIGUES ------------------------
+# Les routers sont inclus AVANT le bloc __main__ (sinon khl n'était pas
+# pris en compte quand on lance « python main.py »).
 from ahl import router as ahl_router
 app.include_router(ahl_router)
+from khl import router as khl_router
+app.include_router(khl_router)
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=PORT)
-
-from khl import router as khl_router
-app.include_router(khl_router)
